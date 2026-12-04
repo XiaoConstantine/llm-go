@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "revision": 28,
+  "revision": 29,
   "models": [
     {
       "provider": "amazon-bedrock",
@@ -3181,29 +3181,6 @@
     },
     {
       "provider": "google",
-      "id": "gemini-4-argon",
-      "source": "models.dev",
-      "name": "Gemini 4 Argon",
-      "api": "gemini-generate-content",
-      "reasoning": true,
-      "capabilities": [
-        "streaming",
-        "tools",
-        "json",
-        "vision",
-        "audio"
-      ],
-      "context_window": 1048576,
-      "max_output_tokens": 32768,
-      "cost": {
-        "input": 2,
-        "output": 10,
-        "cache_read": 0.1,
-        "cache_write": 0
-      }
-    },
-    {
-      "provider": "google",
       "id": "gemini-4-carbon",
       "source": "models.dev",
       "name": "Gemini 4 Carbon",
@@ -5815,71 +5792,6 @@
             "cache_write": 5
           }
         ]
-      },
-      "compatibility": {
-        "openai_responses": {
-          "strict_tools": true,
-          "additional_tools": true,
-          "tool_search": true
-        }
-      }
-    },
-    {
-      "provider": "openai",
-      "id": "gpt-daybreak-blue-latest",
-      "source": "models.dev",
-      "name": "Daybreak Blue",
-      "api": "openai-responses",
-      "reasoning": true,
-      "capabilities": [
-        "streaming",
-        "tools",
-        "vision"
-      ],
-      "context_window": 1050000,
-      "max_output_tokens": 128000,
-      "cost": {
-        "input": 4,
-        "output": 20,
-        "cache_read": 0.4,
-        "cache_write": 5,
-        "tiers": [
-          {
-            "input_tokens_above": 272000,
-            "input": 8,
-            "output": 30,
-            "cache_read": 0.8,
-            "cache_write": 10
-          }
-        ]
-      },
-      "compatibility": {
-        "openai_responses": {
-          "strict_tools": true,
-          "additional_tools": true,
-          "tool_search": true
-        }
-      }
-    },
-    {
-      "provider": "openai",
-      "id": "gpt-daybreak-red-latest",
-      "source": "models.dev",
-      "name": "Daybreak Red",
-      "api": "openai-responses",
-      "reasoning": true,
-      "capabilities": [
-        "streaming",
-        "tools",
-        "vision"
-      ],
-      "context_window": 400000,
-      "max_output_tokens": 128000,
-      "cost": {
-        "input": 12.5,
-        "output": 75,
-        "cache_read": 1.25,
-        "cache_write": 15.625
       },
       "compatibility": {
         "openai_responses": {
