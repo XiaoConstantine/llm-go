@@ -15,8 +15,8 @@ The `openai-codex` entries are route-specific metadata maintained directly in
 this catalog from the ChatGPT/Codex route definitions used by pi-ai. They are
 not aliases of the direct `openai` entries and are intentionally excluded from
 models.dev synchronization because that dataset has no Codex subscription
-provider. The accepted set follows Pi's [Codex route definition](https://github.com/badlogic/pi-mono/blob/147dc531381960e2dd5e69fd05b92bd056b678ea/packages/ai/catalog/providers/openai-codex.ts)
-and [pricing rules](https://github.com/badlogic/pi-mono/blob/147dc531381960e2dd5e69fd05b92bd056b678ea/packages/ai/catalog/families/openai.ts).
+provider. The accepted set follows Pi's [Codex route definition](https://github.com/badlogic/pi-mono/blob/77bd9026b6c4e48a8fd57c2167b78c8424746d12/packages/ai/catalog/providers/openai-codex.ts)
+and [pricing rules](https://github.com/badlogic/pi-mono/blob/77bd9026b6c4e48a8fd57c2167b78c8424746d12/packages/ai/catalog/families/openai.ts).
 Retirement on this route does not retire the same ID on direct OpenAI.
 
 ## Ownership and retirement
