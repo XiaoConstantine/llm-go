@@ -25,7 +25,7 @@ import (
 )
 
 // APIError is an error reported by an OpenAI Responses endpoint.
-// The enclosing *llm.Error carries any retry delay from the stream.
+// The enclosing *llm.Error carries retry delays for temporary stream failures.
 type APIError struct {
 	Type    string `json:"type,omitempty"`
 	Code    string `json:"code,omitempty"`
@@ -969,24 +969,40 @@ type streamErrorDetail struct {
 	Headers jsontext.Value `json:"headers"`
 }
 
-// Decode optional headers separately so malformed advice cannot replace the
-// provider error. Match case variants in wire order, preserving the hyphen.
+type retryAfterValue struct {
+	delay time.Duration
+	valid bool
+}
+
+// Process case variants in wire order. A valid zero or elapsed date replaces
+// the previous delay. Invalid values leave it intact.
+func (v *retryAfterValue) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if kind := dec.PeekKind(); kind != jsontext.KindString && kind != jsontext.KindNumber {
+		return dec.SkipValue()
+	}
+	token, err := dec.ReadToken()
+	if err != nil {
+		return err
+	}
+	value := token.String()
+	if strings.ContainsAny(value, "\r\n\v\f") {
+		return nil
+	}
+	if delay, ok := adapterutil.ParseRetryAfter(value); ok {
+		v.delay, v.valid = delay, true
+	}
+	return nil
+}
+
 func retryAfterHeader(raw jsontext.Value) (time.Duration, bool) {
 	var headers struct {
-		RetryAfter jsontext.Value `json:"Retry-After,case:ignore"`
+		RetryAfter retryAfterValue `json:"Retry-After,case:ignore"`
 	}
 	if raw.Kind() != jsontext.KindBeginObject ||
 		jsonv2.Unmarshal(raw, &headers, json.MatchCaseSensitiveDelimiter(true), jsontext.AllowDuplicateNames(true)) != nil {
 		return 0, false
 	}
-	if headers.RetryAfter.Kind() == jsontext.KindNumber {
-		return adapterutil.ParseRetryAfter(string(headers.RetryAfter))
-	}
-	var value string
-	if jsonv2.Unmarshal(headers.RetryAfter, &value) != nil || strings.ContainsAny(value, "\r\n\v\f") {
-		return 0, false
-	}
-	return adapterutil.ParseRetryAfter(value)
+	return headers.RetryAfter.delay, headers.RetryAfter.valid
 }
 
 func (c Codec) eventError(op string, raw []byte) error {
@@ -1005,7 +1021,7 @@ func (c Codec) eventError(op string, raw []byte) error {
 	if !ok {
 		delay, _ = retryAfterHeader(event.Headers)
 	}
-	return &llm.Error{Kind: classifyAPIError(&apiErr), Op: op, Provider: c.Provider, RetryAfter: delay, Err: &apiErr}
+	return c.streamAPIError(op, &apiErr, delay)
 }
 
 func (c Codec) failedResponseError(op string, raw []byte) error {
@@ -1025,7 +1041,39 @@ func (c Codec) failedResponseError(op string, raw []byte) error {
 	if !ok && (apiErr.Code == "rate_limit_exceeded" || apiErr.Code == "slow_down") {
 		delay = rateLimitDelay(apiErr.Message)
 	}
-	return &llm.Error{Kind: classifyAPIError(&apiErr), Op: op, Provider: c.Provider, RetryAfter: delay, Err: &apiErr}
+	return c.streamAPIError(op, &apiErr, delay)
+}
+
+func (c Codec) streamAPIError(op string, cause *APIError, delay time.Duration) *llm.Error {
+	err := &llm.Error{Kind: classifyAPIError(cause), Op: op, Provider: c.Provider, Err: cause}
+	if temporaryStreamError(err.Kind, cause) {
+		err.RetryAfter = delay
+	}
+	return err
+}
+
+func temporaryStreamError(kind llm.ErrorKind, cause *APIError) bool {
+	if kind != llm.KindProvider && kind != llm.KindRateLimit {
+		return false
+	}
+	// Require compatible fields. A broad type cannot override a permanent
+	// or unknown code, and "error" is just the flat event envelope.
+	switch cause.Type {
+	case "", "error", "server_error", "service_unavailable_error", "rate_limit_error":
+	case "tokens", "requests", "rate_limit", "rate_limit_exceeded":
+		return cause.Code == "rate_limit_exceeded"
+	default:
+		return false
+	}
+	switch cause.Code {
+	case "rate_limit_exceeded", "slow_down", "server_is_overloaded", "server_error":
+		return true
+	case "":
+		// Without a specific type or code, only a header can supply a delay.
+		return cause.Type == "" || cause.Type == "error" || cause.Type == "server_error" || cause.Type == "rate_limit_error"
+	default:
+		return false
+	}
 }
 
 var rateLimitPattern = regexp.MustCompile(`(?i)\btry again in\s*(\d+(?:\.\d+)?)\s*(ms|s|seconds?)\b`)

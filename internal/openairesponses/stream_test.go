@@ -2,6 +2,7 @@ package openairesponses_test
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -58,11 +59,41 @@ func TestStreamErrorRetryAfter(t *testing.T) {
 		{"invalid nested", `{"type":"error","headers":{"Retry-After":9},"error":{"code":"server_error","headers":{"Retry-After":[]}}}`, serverErr, llm.KindProvider, 9 * time.Second},
 		{"nested zero", `{"type":"error","headers":{"Retry-After":"9"},"error":{"code":"server_error","headers":{"Retry-After":"0"}}}`, serverErr, llm.KindProvider, 0},
 		{"flat", `{"type":"error","code":"server_error","headers":{"Retry-After":"7"}}`, responses.APIError{Type: "error", Code: "server_error"}, llm.KindProvider, 7 * time.Second},
+		{"server type", `{"type":"error","error":{"type":"server_error","headers":{"retry-after":"7"}}}`,
+			responses.APIError{Type: "server_error"}, llm.KindProvider, 7 * time.Second},
+		{"rate type", `{"type":"error","error":{"type":"rate_limit_error","headers":{"retry-after":"7"}}}`,
+			responses.APIError{Type: "rate_limit_error"}, llm.KindRateLimit, 7 * time.Second},
+		{"token limit", `{"type":"error","error":{"type":"tokens","code":"rate_limit_exceeded","headers":{"retry-after":"7"}}}`,
+			responses.APIError{Type: "tokens", Code: "rate_limit_exceeded"}, llm.KindRateLimit, 7 * time.Second},
+		{"rate limit type", `{"type":"error","error":{"type":"rate_limit","code":"rate_limit_exceeded"},"headers":{"Retry-After":"61"}}`,
+			responses.APIError{Type: "rate_limit", Code: "rate_limit_exceeded"}, llm.KindRateLimit, 61 * time.Second},
+		{"repeated rate code", `{"type":"response.failed","response":{"error":{"type":"rate_limit_exceeded","code":"rate_limit_exceeded","headers":{"Retry-After":"61"}}}}`,
+			responses.APIError{Type: "rate_limit_exceeded", Code: "rate_limit_exceeded"}, llm.KindRateLimit, 61 * time.Second},
+		{"repeated rate code message", `{"type":"response.failed","response":{"error":{"type":"rate_limit_exceeded","code":"rate_limit_exceeded","message":"Please try again in 61s."}}}`,
+			responses.APIError{Type: "rate_limit_exceeded", Code: "rate_limit_exceeded", Message: "Please try again in 61s."}, llm.KindRateLimit, 61 * time.Second},
+		{"flat message", `{"type":"error","message":"Our servers are currently overloaded. Please try again later.","headers":{"Retry-After":"61"}}`,
+			responses.APIError{Type: "error", Message: "Our servers are currently overloaded. Please try again later."}, llm.KindProvider, 61 * time.Second},
+		{"failed message", `{"type":"response.failed","response":{"error":{"message":"Unable to verify model access right now. Please retry.","headers":{"Retry-After":"61"}}}}`,
+			responses.APIError{Message: "Unable to verify model access right now. Please retry."}, llm.KindProvider, 61 * time.Second},
+		{"nested message", `{"type":"error","error":{"message":"An error occurred while processing your request. You can retry your request.","headers":{"Retry-After":61}}}`,
+			responses.APIError{Message: "An error occurred while processing your request. You can retry your request."}, llm.KindProvider, 61 * time.Second},
+		{"unclassified", `{"type":"error","error":{"message":"Busy."},"headers":{"Retry-After":"61"}}`,
+			responses.APIError{Message: "Busy."}, llm.KindProvider, 61 * time.Second},
+		{"unclassified without header", `{"type":"response.failed","response":{"error":{"message":"Please try again in 61s."}}}`,
+			responses.APIError{Message: "Please try again in 61s."}, llm.KindProvider, 0},
+		{"context message", `{"type":"error","error":{"code":"server_error","message":"Exceeded maximum context length","headers":{"retry-after":"7"}}}`,
+			responses.APIError{Code: "server_error", Message: "Exceeded maximum context length"}, llm.KindContextLimit, 0},
 		{"malformed", `{"type":"error","error":{"code":"server_error","headers":42}}`, serverErr, llm.KindProvider, 0},
 		{"negative", `{"type":"error","error":{"code":"server_error","headers":{"Retry-After":"-1"}}}`, serverErr, llm.KindProvider, 0},
 		{"overflow", `{"type":"response.failed","response":{"error":{"code":"server_error","headers":{"Retry-After":"99999999999999999999"}}}}`, serverErr, llm.KindProvider, math.MaxInt64},
 		{"header first", failedLimit(`{"Retry-After":"3"}`), limit, llm.KindRateLimit, 3 * time.Second},
 		{"last case variant", failedLimit(`{"Retry-After":"5","retry-after":"30"}`), limit, llm.KindRateLimit, 30 * time.Second},
+		{"array variant", failedLimit(`{"Retry-After":"61","retry-after":[]}`), limit, llm.KindRateLimit, 61 * time.Second},
+		{"null variant", failedLimit(`{"Retry-After":61,"retry-after":null}`), limit, llm.KindRateLimit, 61 * time.Second},
+		{"newline variant", failedLimit(`{"Retry-After":"61","retry-after":"\n1"}`), limit, llm.KindRateLimit, 61 * time.Second},
+		{"invalid variant", failedLimit(`{"Retry-After":"61","retry-after":"bad"}`), limit, llm.KindRateLimit, 61 * time.Second},
+		{"zero variant", failedLimit(`{"Retry-After":"61","retry-after":0}`), limit, llm.KindRateLimit, 0},
+		{"elapsed variant", failedLimit(`{"Retry-After":"61","retry-after":"Wed, 21 Oct 2015 07:28:00 GMT"}`), limit, llm.KindRateLimit, 0},
 		{"wrong name", failedLimit(`{"retry_after":"5"}`), limit, llm.KindRateLimit, 1898 * time.Millisecond},
 		{"zero", failedLimit(`{"Retry-After":"0"}`), limit, llm.KindRateLimit, 0},
 		{"elapsed", failedLimit(`{"Retry-After":"Wed, 21 Oct 2015 07:28:00 GMT"}`), limit, llm.KindRateLimit, 0},
@@ -97,8 +128,20 @@ func TestStreamErrorRetryAfter(t *testing.T) {
 					if !ok || modelErr.Kind != test.kind || modelErr.Op != op || modelErr.HTTPStatus != 0 || modelErr.Retryable != nil {
 						t.Fatalf("%s error = %#v", op, err)
 					}
-					if detail, ok := errors.AsType[*responses.APIError](err); !ok || *detail != test.detail {
+					detail, ok := errors.AsType[*responses.APIError](err)
+					if !ok || *detail != test.detail {
 						t.Fatalf("%s detail = %#v, want %#v", op, detail, test.detail)
+					}
+					if direct, ok := modelErr.Err.(*responses.APIError); !ok || direct != detail {
+						t.Errorf("%s cause = %T, want the original *responses.APIError", op, modelErr.Err)
+					}
+					raw, err := json.Marshal(modelErr)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var record struct{ Err responses.APIError }
+					if err := json.Unmarshal(raw, &record); err != nil || record.Err != test.detail {
+						t.Errorf("%s decoded Err = %+v, want %+v (error %v)", op, record.Err, test.detail, err)
 					}
 					if modelErr.RetryAfter != test.delay {
 						t.Errorf("%s RetryAfter = %v, want %v", op, modelErr.RetryAfter, test.delay)
@@ -116,6 +159,109 @@ func TestStreamErrorRetryAfter(t *testing.T) {
 				if got := requests.Load(); got != 2 {
 					t.Errorf("requests = %d, want one per call", got)
 				}
+			})
+		}
+	}
+}
+
+// A caller can add context to the provider cause before WithRetry sees it.
+type annotatedGenerator struct{ llm.Generator }
+
+func (g annotatedGenerator) Generate(ctx context.Context, req llm.Request) (*llm.Response, error) {
+	resp, err := g.Generator.Generate(ctx, req)
+	if modelErr, ok := errors.AsType[*llm.Error](err); ok {
+		clone := *modelErr
+		clone.Err = fmt.Errorf("tenant: %w", modelErr.Err)
+		return resp, &clone
+	}
+	return resp, err
+}
+
+func TestStreamRetryEligibility(t *testing.T) {
+	failed := func(typ, code string) string {
+		return fmt.Sprintf(`{"type":"response.failed","response":{"error":{"type":%q,"code":%q,"headers":{"Retry-After":"1"}}}}`, typ, code)
+	}
+	const policyEvent = `{"type":"error","error":{"code":"content_policy_violation"},"headers":{"retry-after":"1"}}`
+	const slow = `{"type":"response.failed","response":{"error":{"code":"slow_down","message":"Try again in 1ms."}}}`
+	const rate = `{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"Try again in 1ms."}}}`
+	request := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.Part{{Text: "hello"}}}}}
+	for _, test := range []struct {
+		name, event string
+		kind        llm.ErrorKind
+		delay       time.Duration
+		attempts    int32
+	}{
+		{"context", failed("invalid_request_error", "context_length_exceeded"), llm.KindContextLimit, 0, 1},
+		{"context by message", `{"type":"error","message":"Exceeded maximum context length","headers":{"Retry-After":"1"}}`, llm.KindContextLimit, 0, 1},
+		{"policy", policyEvent, llm.KindProvider, 0, 1},
+		{"auth", `{"type":"error","code":"invalid_api_key","headers":{"Retry-After":1}}`, llm.KindAuthentication, 0, 1},
+		{"request", failed("invalid_request_error", "server_is_overloaded"), llm.KindInvalidRequest, 0, 1},
+		{"permanent code", failed("server_error", "invalid_prompt"), llm.KindProvider, 0, 1},
+		{"permanent type", failed("invalid_prompt", "server_error"), llm.KindProvider, 0, 1},
+		{"unknown", failed("server_error", "future_error"), llm.KindProvider, 0, 1},
+		{"unknown type", failed("future_error", ""), llm.KindProvider, 0, 1},
+		{"unknown code", failed("", "future_error"), llm.KindProvider, 0, 1},
+		{"near match", failed("", "server_is_overloaded_extra"), llm.KindProvider, 0, 1},
+		// WithRetry already retries KindRateLimit without a provider delay.
+		{"quota", failed("", "insufficient_quota"), llm.KindRateLimit, 0, 2},
+		{"rate conflict", failed("rate_limit_error", "invalid_prompt"), llm.KindRateLimit, 0, 2},
+		{"unknown rate code", failed("rate_limit_error", "future_error"), llm.KindRateLimit, 0, 2},
+		{"rate type without code", failed("rate_limit", ""), llm.KindRateLimit, 0, 2},
+		{"rate type with different code", failed("rate_limit_exceeded", "slow_down"), llm.KindRateLimit, 0, 2},
+		{"permanent with rate message", `{"type":"response.failed","response":{"error":{"type":"invalid_prompt","code":"rate_limit_exceeded","message":"Try again in 1ms."}}}`, llm.KindRateLimit, 0, 2},
+		{"slow down", slow, llm.KindProvider, time.Millisecond, 2},
+		{"rate limit", rate, llm.KindRateLimit, time.Millisecond, 2},
+	} {
+		for name, factory := range responseFactories() {
+			t.Run(test.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				var posts atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					posts.Add(1)
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprintf(w, "data: %s\n\n", test.event)
+				}))
+				defer server.Close()
+				client, err := factory(server)
+				if err != nil {
+					t.Fatal(err)
+				}
+				policy := llm.RetryPolicy{MaxAttempts: 2, InitialBackoff: time.Millisecond}
+				retrying, err := llm.WithRetry(client, policy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				check := func(call string, err error) {
+					t.Helper()
+					e, ok := errors.AsType[*llm.Error](err)
+					if !ok || e.Kind != test.kind || e.HTTPStatus != 0 {
+						t.Fatalf("%s error = %#v", call, err)
+					}
+					if e.RetryAfter != test.delay {
+						t.Errorf("%s delay = %v, want %v", call, e.RetryAfter, test.delay)
+					}
+					if e.Retryable != nil {
+						t.Errorf("%s Retryable = %v, want nil", call, *e.Retryable)
+					}
+					if got := posts.Swap(0); got != test.attempts {
+						t.Errorf("%s sent %d POSTs, want %d", call, got, test.attempts)
+					}
+				}
+				_, err = retrying.Generate(t.Context(), request)
+				check("generate", err)
+				annotated, err := llm.WithRetry(annotatedGenerator{client}, policy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = annotated.Generate(t.Context(), request)
+				check("wrapped cause", err)
+				stream, err := retrying.Stream(t.Context(), request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = stream.Close() }()
+				_, err = stream.Recv()
+				check("stream", err)
 			})
 		}
 	}
