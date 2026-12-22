@@ -85,26 +85,33 @@ func RetryableHint(value string) *bool {
 // including positive integers too large for int64. Invalid or elapsed delays
 // are ignored.
 func RetryAfter(value string) time.Duration {
+	delay, _ := ParseRetryAfter(value)
+	return delay
+}
+
+// ParseRetryAfter also reports whether the header is valid. A zero delay or
+// an elapsed date can take precedence over less specific retry advice.
+func ParseRetryAfter(value string) (time.Duration, bool) {
 	value = strings.TrimSpace(value)
 	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
-		if seconds <= 0 {
-			return 0
+		if strings.HasPrefix(value, "-") {
+			return 0, false
 		}
 		if err != nil {
 			// ParseInt may report range overflow before inspecting a suffix.
 			for _, digit := range strings.TrimPrefix(value, "+") {
 				if digit < '0' || digit > '9' {
-					return 0
+					return 0, false
 				}
 			}
 		}
 		if seconds > math.MaxInt64/int64(time.Second) {
-			return time.Duration(math.MaxInt64)
+			return time.Duration(math.MaxInt64), true
 		}
-		return time.Duration(seconds) * time.Second
+		return time.Duration(seconds) * time.Second, true
 	}
 	if when, err := http.ParseTime(value); err == nil {
-		return max(0, time.Until(when))
+		return max(0, time.Until(when)), true
 	}
-	return 0
+	return 0, false
 }

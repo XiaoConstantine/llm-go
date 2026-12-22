@@ -10,8 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	llm "github.com/XiaoConstantine/llm-go"
 	"github.com/XiaoConstantine/llm-go/internal/adapterutil"
@@ -22,6 +25,7 @@ import (
 )
 
 // APIError is an error reported by an OpenAI Responses endpoint.
+// The enclosing *llm.Error carries any retry delay from the stream.
 type APIError struct {
 	Type    string `json:"type,omitempty"`
 	Code    string `json:"code,omitempty"`
@@ -960,37 +964,89 @@ func responseUsage(response openairesponses.Response) (*llm.Usage, error) {
 	}, nil
 }
 
+type streamErrorDetail struct {
+	APIError
+	Headers jsontext.Value `json:"headers"`
+}
+
+// Decode optional headers separately so malformed advice cannot replace the
+// provider error. Match case variants in wire order, preserving the hyphen.
+func retryAfterHeader(raw jsontext.Value) (time.Duration, bool) {
+	var headers struct {
+		RetryAfter jsontext.Value `json:"Retry-After,case:ignore"`
+	}
+	if raw.Kind() != jsontext.KindBeginObject ||
+		jsonv2.Unmarshal(raw, &headers, json.MatchCaseSensitiveDelimiter(true), jsontext.AllowDuplicateNames(true)) != nil {
+		return 0, false
+	}
+	if headers.RetryAfter.Kind() == jsontext.KindNumber {
+		return adapterutil.ParseRetryAfter(string(headers.RetryAfter))
+	}
+	var value string
+	if jsonv2.Unmarshal(headers.RetryAfter, &value) != nil || strings.ContainsAny(value, "\r\n\v\f") {
+		return 0, false
+	}
+	return adapterutil.ParseRetryAfter(value)
+}
+
 func (c Codec) eventError(op string, raw []byte) error {
 	var event struct {
-		Type    string   `json:"type"`
-		Code    string   `json:"code"`
-		Message string   `json:"message"`
-		Error   APIError `json:"error"`
+		streamErrorDetail
+		Error streamErrorDetail `json:"error"`
 	}
 	if err := jsonv2.Unmarshal(raw, &event); err != nil {
 		return c.malformedResponse(op, "decode error event: %v", err)
 	}
-	apiErr := &event.Error
+	apiErr := event.Error.APIError
 	if apiErr.empty() {
-		apiErr = &APIError{Type: event.Type, Code: event.Code, Message: event.Message}
+		apiErr = event.APIError
 	}
-	return &llm.Error{Kind: classifyAPIError(apiErr), Op: op, Provider: c.Provider, Err: apiErr}
+	delay, ok := retryAfterHeader(event.Error.Headers)
+	if !ok {
+		delay, _ = retryAfterHeader(event.Headers)
+	}
+	return &llm.Error{Kind: classifyAPIError(&apiErr), Op: op, Provider: c.Provider, RetryAfter: delay, Err: &apiErr}
 }
 
 func (c Codec) failedResponseError(op string, raw []byte) error {
 	var event struct {
 		Response struct {
-			Error APIError `json:"error"`
+			Error streamErrorDetail `json:"error"`
 		} `json:"response"`
 	}
 	if err := jsonv2.Unmarshal(raw, &event); err != nil {
 		return c.malformedResponse(op, "decode failed response: %v", err)
 	}
-	apiErr := &event.Response.Error
+	apiErr := event.Response.Error.APIError
 	if apiErr.empty() {
 		return c.malformedResponse(op, "failed response is missing error details")
 	}
-	return &llm.Error{Kind: classifyAPIError(apiErr), Op: op, Provider: c.Provider, Err: apiErr}
+	delay, ok := retryAfterHeader(event.Response.Error.Headers)
+	if !ok && (apiErr.Code == "rate_limit_exceeded" || apiErr.Code == "slow_down") {
+		delay = rateLimitDelay(apiErr.Message)
+	}
+	return &llm.Error{Kind: classifyAPIError(&apiErr), Op: op, Provider: c.Provider, RetryAfter: delay, Err: &apiErr}
+}
+
+var rateLimitPattern = regexp.MustCompile(`(?i)\btry again in\s*(\d+(?:\.\d+)?)\s*(ms|s|seconds?)\b`)
+
+func rateLimitDelay(message string) time.Duration {
+	match := rateLimitPattern.FindStringSubmatch(message)
+	if match == nil {
+		return 0
+	}
+	value, unit := match[1], "s"
+	if strings.EqualFold(match[2], "ms") {
+		// Codex keeps fractional seconds but uses whole milliseconds.
+		value, _, _ = strings.Cut(value, ".")
+		unit = "ms"
+	}
+	delay, err := time.ParseDuration(value + unit)
+	if err != nil {
+		// The pattern admits only unsigned decimals, so only overflow can fail.
+		return math.MaxInt64
+	}
+	return delay
 }
 
 func (c Codec) malformedResponse(op, format string, args ...any) *llm.Error {

@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	llm "github.com/XiaoConstantine/llm-go"
 	"github.com/XiaoConstantine/llm-go/internal/openairesponses"
@@ -18,9 +21,9 @@ import (
 	sdkresponses "github.com/openai/openai-go/v3/responses"
 )
 
-func TestOutputItemStatusAcrossAdapters(t *testing.T) {
+func responseFactories() map[string]func(*httptest.Server) (llm.Generator, error) {
 	caps := []llm.Capability{llm.CapabilityStreaming, llm.CapabilityTools}
-	factories := map[string]func(*httptest.Server) (llm.Generator, error){
+	return map[string]func(*httptest.Server) (llm.Generator, error){
 		"responses": func(s *httptest.Server) (llm.Generator, error) {
 			return responses.New(responses.Config{Model: "model", APIKey: "key", BaseURL: s.URL, HTTPClient: s.Client(), Capabilities: caps})
 		},
@@ -31,6 +34,95 @@ func TestOutputItemStatusAcrossAdapters(t *testing.T) {
 			return codex.New(codex.Config{Model: "model", AccessToken: "token", AccountID: "account", BaseURL: s.URL, HTTPClient: s.Client(), Capabilities: caps})
 		},
 	}
+}
+
+func TestStreamErrorRetryAfter(t *testing.T) {
+	const busy = `{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Busy.","headers":{"retry-after":"61"}}`
+	overload := responses.APIError{Type: "service_unavailable_error", Code: "server_is_overloaded", Message: "Busy."}
+	serverErr := responses.APIError{Code: "server_error"}
+	limit := responses.APIError{Code: "rate_limit_exceeded", Message: "Please try again in 1.898s."}
+	failedLimit := func(headers string) string {
+		return `{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"Please try again in 1.898s.","headers":` + headers + `}}}`
+	}
+	request := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.Part{{Text: "hello"}}}}}
+	for _, test := range []struct {
+		name, event string
+		detail      responses.APIError
+		kind        llm.ErrorKind
+		delay       time.Duration
+	}{
+		{"failed", `{"type":"response.failed","response":{"status":"failed","error":` + busy + `}}`, overload, llm.KindProvider, 61 * time.Second},
+		{"nested", `{"type":"error","error":` + busy + `}`, overload, llm.KindProvider, 61 * time.Second},
+		{"sibling", `{"type":"error","headers":{"ReTrY-AfTeR":"\t9 "},"error":{"code":"server_error"}}`, serverErr, llm.KindProvider, 9 * time.Second},
+		{"nested first", `{"type":"error","headers":{"Retry-After":"9","X-Should-Retry":"false"},"error":` + busy + `}`, overload, llm.KindProvider, 61 * time.Second},
+		{"invalid nested", `{"type":"error","headers":{"Retry-After":9},"error":{"code":"server_error","headers":{"Retry-After":[]}}}`, serverErr, llm.KindProvider, 9 * time.Second},
+		{"nested zero", `{"type":"error","headers":{"Retry-After":"9"},"error":{"code":"server_error","headers":{"Retry-After":"0"}}}`, serverErr, llm.KindProvider, 0},
+		{"flat", `{"type":"error","code":"server_error","headers":{"Retry-After":"7"}}`, responses.APIError{Type: "error", Code: "server_error"}, llm.KindProvider, 7 * time.Second},
+		{"malformed", `{"type":"error","error":{"code":"server_error","headers":42}}`, serverErr, llm.KindProvider, 0},
+		{"negative", `{"type":"error","error":{"code":"server_error","headers":{"Retry-After":"-1"}}}`, serverErr, llm.KindProvider, 0},
+		{"overflow", `{"type":"response.failed","response":{"error":{"code":"server_error","headers":{"Retry-After":"99999999999999999999"}}}}`, serverErr, llm.KindProvider, math.MaxInt64},
+		{"header first", failedLimit(`{"Retry-After":"3"}`), limit, llm.KindRateLimit, 3 * time.Second},
+		{"last case variant", failedLimit(`{"Retry-After":"5","retry-after":"30"}`), limit, llm.KindRateLimit, 30 * time.Second},
+		{"wrong name", failedLimit(`{"retry_after":"5"}`), limit, llm.KindRateLimit, 1898 * time.Millisecond},
+		{"zero", failedLimit(`{"Retry-After":"0"}`), limit, llm.KindRateLimit, 0},
+		{"elapsed", failedLimit(`{"Retry-After":"Wed, 21 Oct 2015 07:28:00 GMT"}`), limit, llm.KindRateLimit, 0},
+		{"bad header", failedLimit(`{"Retry-After":"bad"}`), limit, llm.KindRateLimit, 1898 * time.Millisecond},
+		{"invalid whitespace", failedLimit(`{"retry-after":"\n5\n"}`), limit, llm.KindRateLimit, 1898 * time.Millisecond},
+		{"milliseconds", `{"type":"response.failed","response":{"error":{"code":"slow_down","message":"Try again in 28.5ms."}}}`,
+			responses.APIError{Code: "slow_down", Message: "Try again in 28.5ms."}, llm.KindProvider, 28 * time.Millisecond},
+		{"seconds", `{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"Try again in 35 seconds."}}}`,
+			responses.APIError{Code: "rate_limit_exceeded", Message: "Try again in 35 seconds."}, llm.KindRateLimit, 35 * time.Second},
+		{"message overflow", `{"type":"response.failed","response":{"error":{"code":"slow_down","message":"Try again in 9223372037s."}}}`,
+			responses.APIError{Code: "slow_down", Message: "Try again in 9223372037s."}, llm.KindProvider, math.MaxInt64},
+		{"unrelated message", `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","message":"Try again in 7s."}}}`,
+			responses.APIError{Code: "server_is_overloaded", Message: "Try again in 7s."}, llm.KindProvider, 0},
+		{"standalone message", `{"type":"error","error":{"code":"rate_limit_exceeded","message":"Please try again in 1.898s."}}`, limit, llm.KindRateLimit, 0},
+	} {
+		for name, factory := range responseFactories() {
+			t.Run(test.name+"/"+name, func(t *testing.T) {
+				var requests atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					requests.Add(1)
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprintf(w, "data: %s\n\n", test.event)
+				}))
+				defer server.Close()
+				client, err := factory(server)
+				if err != nil {
+					t.Fatal(err)
+				}
+				check := func(op string, err error) {
+					t.Helper()
+					modelErr, ok := errors.AsType[*llm.Error](err)
+					if !ok || modelErr.Kind != test.kind || modelErr.Op != op || modelErr.HTTPStatus != 0 || modelErr.Retryable != nil {
+						t.Fatalf("%s error = %#v", op, err)
+					}
+					if detail, ok := errors.AsType[*responses.APIError](err); !ok || *detail != test.detail {
+						t.Fatalf("%s detail = %#v, want %#v", op, detail, test.detail)
+					}
+					if modelErr.RetryAfter != test.delay {
+						t.Errorf("%s RetryAfter = %v, want %v", op, modelErr.RetryAfter, test.delay)
+					}
+				}
+				_, err = client.Generate(t.Context(), request)
+				check("generate", err)
+				stream, err := client.Stream(t.Context(), request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = stream.Close() }()
+				_, err = stream.Recv()
+				check("stream", err)
+				if got := requests.Load(); got != 2 {
+					t.Errorf("requests = %d, want one per call", got)
+				}
+			})
+		}
+	}
+}
+
+func TestOutputItemStatusAcrossAdapters(t *testing.T) {
+	factories := responseFactories()
 	request := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.Part{{Text: "read"}}}},
 		Tools: []llm.Tool{{Name: "read", InputSchema: jsontext.Value(`{"type":"object"}`)}}}
 	for _, test := range []struct {
