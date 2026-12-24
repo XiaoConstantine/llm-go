@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "revision": 32,
+  "revision": 33,
   "models": [
     {
       "provider": "amazon-bedrock",
@@ -3248,7 +3248,7 @@
         "audio"
       ],
       "context_window": 1048576,
-      "max_output_tokens": 32768,
+      "max_output_tokens": 65536,
       "cost": {
         "input": 2,
         "output": 10,
