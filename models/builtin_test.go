@@ -95,7 +95,7 @@ func TestBuiltinCatalogSnapshot(t *testing.T) {
 		vertex.Compatibility.Gemini.ThinkingLevelsOnly != llm.CompatibilityEnabled {
 		t.Fatalf("Vertex Gemini 3.8 Flash model = %#v", vertex)
 	}
-	for _, id := range []string{"gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen"} {
+	for _, id := range []string{"gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"} {
 		vertex, ok := catalog.Model(ProviderGoogleVertex, id)
 		if !ok || vertex.API != llm.APIGoogleVertex || !vertex.Reasoning ||
 			!hasCapability(vertex.Capabilities, llm.CapabilityTools) || vertex.ContextWindow != 1_048_576 {

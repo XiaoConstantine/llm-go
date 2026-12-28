@@ -24,15 +24,16 @@ import (
 )
 
 var defaultProviderMapping = map[string]string{
-	"anthropic":  "anthropic",
-	"cerebras":   "cerebras",
-	"deepseek":   "deepseek",
-	"fireworks":  "fireworks-ai",
-	"google":     "google",
-	"groq":       "groq",
-	"openai":     "openai",
-	"openrouter": "openrouter",
-	"xai":        "xai",
+	"anthropic":     "anthropic",
+	"cerebras":      "cerebras",
+	"deepseek":      "deepseek",
+	"fireworks":     "fireworks-ai",
+	"google":        "google",
+	"google-vertex": "google-vertex",
+	"groq":          "groq",
+	"openai":        "openai",
+	"openrouter":    "openrouter",
+	"xai":           "xai",
 }
 
 const (
@@ -532,7 +533,7 @@ func syncCatalog(catalog *sourceCatalog, dataset modelsdev.Dataset, opts SyncOpt
 			continue
 		}
 		entry, found := data.Models[model.ID]
-		if !found || !eligibleModel(entry) {
+		if !found || !eligibleModel(model.Provider, entry) {
 			result.RemovedModels = append(result.RemovedModels, model.Provider+"/"+model.ID)
 			continue
 		}
@@ -608,7 +609,11 @@ func syncCatalog(catalog *sourceCatalog, dataset modelsdev.Dataset, opts SyncOpt
 // eligibleModel is the membership policy for models.dev-managed entries, both
 // existing and new. Curated entries are outside this policy. No age/name rule or
 // cross-provider retirement inference belongs here.
-func eligibleModel(entry modelsdev.ModelEntry) bool {
+func eligibleModel(provider string, entry modelsdev.ModelEntry) bool {
+	// Vertex also lists partner models that don't use Gemini GenerateContent.
+	if provider == "google-vertex" && entry.Family != "gemini" && !strings.HasPrefix(entry.Family, "gemini-") {
+		return false
+	}
 	return strings.TrimSpace(entry.ID) != "" && entry.Status != "deprecated" &&
 		entry.ToolCall && entry.Modalities != nil && slices.Equal(entry.Modalities.Output, []string{"text"}) &&
 		entry.Limit != nil && entry.Limit.Context > 0 && entry.Limit.Output > 0 && entry.Limit.Output <= entry.Limit.Context
@@ -816,7 +821,7 @@ func createSourceModel(provider string, entry modelsdev.ModelEntry) (sourceModel
 	if !known {
 		return sourceModel{}, false
 	}
-	if !eligibleModel(entry) {
+	if !eligibleModel(provider, entry) {
 		return sourceModel{}, false
 	}
 

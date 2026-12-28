@@ -354,8 +354,8 @@ git diff --exit-code -- models/catalog_generated.go
 ```
 
 The **Update model catalog** GitHub Actions workflow checks models.dev every six
-hours and opens a tested pull request for Anthropic, direct OpenAI, and Google
-catalog updates. Models.dev-managed entries are removed when missing, deprecated,
+hours and opens a tested pull request for Anthropic, direct OpenAI, Google,
+and Gemini on Vertex AI. Models.dev-managed entries are removed when missing, deprecated,
 or ineligible; eligible discoveries must advertise tool support and text-only
 output. Curated entries, including Codex subscription routes, are maintained
 separately. See the [catalog maintenance guide](./models/catalogsource/README.md#scheduled-updates)

@@ -35,7 +35,10 @@ models.dev management, explicitly add the marker. Remove it to pin an entry.
 For selected providers, synchronization removes managed entries absent from the
 snapshot, marked `status: "deprecated"`, or no longer eligible. Eligibility
 requires tool support, exactly text output, and positive context/output limits
-with output no larger than context. There are no age/name heuristics or aliases.
+with output no larger than context. The `google-vertex` route uses its own
+snapshot, not `google`, and accepts only `gemini` and `gemini-*` families.
+Vertex partner models use protocols the Gemini adapter does not implement.
+There are no age/name heuristics or aliases.
 A missing provider or null/missing models map is rejected before mutation when
 needed for reconciliation; an explicit empty models object retires that
 provider's managed entries. Use complete, unfiltered snapshots, not candidate
@@ -60,8 +63,8 @@ fails when generated data is stale.
 
 The [Update model catalog workflow](../../.github/workflows/model-catalog-update.yml)
 checks models.dev every six hours and can also run through GitHub Actions'
-**Run workflow** button. It updates Anthropic, direct OpenAI, and Google entries,
-regenerates the Go catalog, and opens or updates one pull request on
+**Run workflow** button. It updates Anthropic, direct OpenAI, Google, and
+Gemini on Vertex AI, regenerates the Go catalog, and opens or updates one pull request on
 `automation/model-catalog` after the build, tests, race tests, formatting check,
 and vet pass. It creates no pull request when there are no changes and leaves
 merging to a reviewer.
@@ -99,7 +102,7 @@ run from the repository root:
 go run ./models/cmd/modelsdevsync \
   -catalog ./models/catalogsource/catalog.json \
   -file <artifact-directory>/modelsdev.json \
-  -providers anthropic,openai,google -add-new
+  -providers anthropic,openai,google,google-vertex -add-new
 go generate ./models
 go test -count=1 ./models/cmd/modelsdevsync ./models/cmd/cataloggen ./models/modelsdev
 ```

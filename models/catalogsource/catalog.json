@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "revision": 32,
+  "revision": 33,
   "models": [
     {
       "provider": "amazon-bedrock",
@@ -3845,6 +3845,29 @@
         "input": 1.5,
         "output": 7.5,
         "cache_read": 0.075,
+        "cache_write": 0
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-4-neon",
+      "source": "models.dev",
+      "name": "Gemini 4 Neon",
+      "api": "google-vertex",
+      "reasoning": true,
+      "capabilities": [
+        "streaming",
+        "tools",
+        "json",
+        "vision",
+        "audio"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "cost": {
+        "input": 3,
+        "output": 15,
+        "cache_read": 0.15,
         "cache_write": 0
       }
     },

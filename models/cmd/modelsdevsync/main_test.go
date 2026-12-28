@@ -422,13 +422,45 @@ func TestCreateSourceModelNormalizesIdentityAndKeepsProviderCompatibility(t *tes
 	}
 }
 
+func TestSyncCatalogVertexOnlyDiscoversGemini(t *testing.T) {
+	neon := syncTestEntry("gemini-4-neon")
+	neon.Family = "gemini"
+	flash := syncTestEntry("gemini-3.8-flash")
+	flash.Family = "gemini-flash"
+	partner := syncTestEntry("claude-opus-5@default")
+	partner.Family = "claude-opus"
+	dataset := modelsdev.Dataset{"google-vertex": {Models: map[string]modelsdev.ModelEntry{
+		neon.ID: neon, flash.ID: flash, partner.ID: partner,
+	}}}
+	catalog := &sourceCatalog{SchemaVersion: schemaVersion, Revision: 1}
+	result, err := syncCatalog(catalog, dataset, SyncOptions{AddNew: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(result.AddedModels, []string{"google-vertex/gemini-3.8-flash", "google-vertex/gemini-4-neon"}) ||
+		!slices.Equal(result.ExcludedModels, []string{"google-vertex/claude-opus-5@default"}) {
+		t.Fatalf("default Vertex discovery = %#v", result)
+	}
+	for _, model := range catalog.Models {
+		if model.API != llm.APIGoogleVertex || model.Source != "models.dev" {
+			t.Errorf("Vertex model = %#v", model)
+		}
+	}
+	if err := validateCatalog(catalog); err != nil {
+		t.Fatal(err)
+	}
+	result, err = syncCatalog(catalog, dataset, SyncOptions{Providers: []string{"google-vertex"}, AddNew: true})
+	if err != nil || result.Unchanged != 2 || result.Total != 2 {
+		t.Fatalf("explicit Vertex resync = %#v, err = %v", result, err)
+	}
+}
+
 func TestSyncCatalogFiltersNewModelsAndUsesProviderAPI(t *testing.T) {
 	for _, test := range []struct {
 		provider string
 		api      llm.API
 	}{
 		{"mistral", llm.APIMistralConversations},
-		{"google-vertex", llm.APIGoogleVertex},
 		{"amazon-bedrock", llm.APIBedrockConverseStream},
 	} {
 		t.Run(test.provider, func(t *testing.T) {
