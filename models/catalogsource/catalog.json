@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "revision": 33,
+  "revision": 34,
   "models": [
     {
       "provider": "amazon-bedrock",
@@ -3248,7 +3248,7 @@
         "audio"
       ],
       "context_window": 1048576,
-      "max_output_tokens": 32768,
+      "max_output_tokens": 65536,
       "cost": {
         "input": 2,
         "output": 10,
@@ -3697,6 +3697,29 @@
     },
     {
       "provider": "google-vertex",
+      "id": "gemini-3.1-flash-lite",
+      "source": "models.dev",
+      "name": "Gemini 3.1 Flash Lite",
+      "api": "google-vertex",
+      "reasoning": true,
+      "capabilities": [
+        "streaming",
+        "tools",
+        "json",
+        "vision",
+        "audio"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "cost": {
+        "input": 0.25,
+        "output": 1.5,
+        "cache_read": 0.025,
+        "cache_write": 0
+      }
+    },
+    {
+      "provider": "google-vertex",
       "id": "gemini-3.1-pro-preview",
       "name": "Gemini 3.1 Pro Preview (Vertex)",
       "api": "google-vertex",
@@ -3753,6 +3776,75 @@
             "cache_write": 0
           }
         ]
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.5-flash",
+      "source": "models.dev",
+      "name": "Gemini 3.5 Flash",
+      "api": "google-vertex",
+      "reasoning": true,
+      "capabilities": [
+        "streaming",
+        "tools",
+        "json",
+        "vision",
+        "audio"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "cost": {
+        "input": 1.5,
+        "output": 9,
+        "cache_read": 0.15,
+        "cache_write": 0
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.5-flash-lite",
+      "source": "models.dev",
+      "name": "Gemini 3.5 Flash Lite",
+      "api": "google-vertex",
+      "reasoning": true,
+      "capabilities": [
+        "streaming",
+        "tools",
+        "json",
+        "vision",
+        "audio"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "cost": {
+        "input": 0.3,
+        "output": 2.5,
+        "cache_read": 0.03,
+        "cache_write": 0
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-3.7-flash",
+      "source": "models.dev",
+      "name": "Gemini 3.7 Flash",
+      "api": "google-vertex",
+      "reasoning": true,
+      "capabilities": [
+        "streaming",
+        "tools",
+        "json",
+        "vision",
+        "audio"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "cost": {
+        "input": 1.5,
+        "output": 7.5,
+        "cache_read": 0.15,
+        "cache_write": 0
       }
     },
     {
@@ -3868,6 +3960,29 @@
         "input": 3,
         "output": 15,
         "cache_read": 0.15,
+        "cache_write": 0
+      }
+    },
+    {
+      "provider": "google-vertex",
+      "id": "gemini-helium",
+      "source": "models.dev",
+      "name": "Gemini Helium",
+      "api": "google-vertex",
+      "reasoning": true,
+      "capabilities": [
+        "streaming",
+        "tools",
+        "json",
+        "vision",
+        "audio"
+      ],
+      "context_window": 1048576,
+      "max_output_tokens": 65536,
+      "cost": {
+        "input": 1.5,
+        "output": 7.5,
+        "cache_read": 0.075,
         "cache_write": 0
       }
     },
